@@ -1,0 +1,97 @@
+{
+  "milestones": {
+    "S2-M0": {
+      "title": "Setup & EIA Ground Truth",
+      "tasks": {
+        "scaffold": {
+          "label": "Project scaffold and environment specification",
+          "complete": true
+        },
+        "progress": {
+          "label": "CLI progress bars and milestone tracker",
+          "complete": true
+        },
+        "registry": {
+          "label": "Read-only Stage 1 registry handoff",
+          "complete": true
+        },
+        "offline_tests": {
+          "label": "Offline EIA and registry tests",
+          "complete": true
+        },
+        "eia_validated": {
+          "label": "Live EIA pull and weekly QA",
+          "complete": false
+        },
+        "eia_published": {
+          "label": "EIA Parquet and receipt published",
+          "complete": false
+        }
+      }
+    },
+    "S2-M1": {
+      "title": "Satellite Ingestion",
+      "tasks": {
+        "sentinel1": {
+          "label": "Sentinel-1 catalog and acquisition metadata",
+          "complete": false
+        },
+        "sentinel2": {
+          "label": "Sentinel-2 catalog and acquisition metadata",
+          "complete": false
+        },
+        "extract_s2": {
+          "label": "Sentinel-2 per-tank reflectance and solar geometry",
+          "complete": false
+        },
+        "extract_s1": {
+          "label": "Sentinel-1 per-tank backscatter by orbit",
+          "complete": false
+        },
+        "coverage": {
+          "label": "Tank and weekly observation coverage",
+          "complete": false
+        }
+      }
+    },
+    "S2-M2": {
+      "title": "Physics Features",
+      "tasks": {
+        "tank_features": {
+          "label": "Radar and optical tank features",
+          "complete": false
+        },
+        "weekly_features": {
+          "label": "Hub aggregation and weekly missingness",
+          "complete": false
+        }
+      }
+    },
+    "S2-M3": {
+      "title": "Forecast Ablation",
+      "tasks": {
+        "baselines": {
+          "label": "Persistence and EIA-history baselines",
+          "complete": false
+        },
+        "backtests": {
+          "label": "Chronological backtests and feature ablations",
+          "complete": false
+        }
+      }
+    },
+    "S2-M4": {
+      "title": "Forecast Publication",
+      "tasks": {
+        "forecast": {
+          "label": "Selected model and reproducible forecast workflow",
+          "complete": false
+        },
+        "report": {
+          "label": "Final evaluation and forecast chart",
+          "complete": false
+        }
+      }
+    }
+  }
+}

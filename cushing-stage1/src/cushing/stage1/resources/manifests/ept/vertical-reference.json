@@ -1,0 +1,83 @@
+{
+  "project": "OK_Statewide_2_D22",
+  "source_horizontal_epsg": 6553,
+  "source_vertical_epsg": 6360,
+  "source_vertical_datum": "NAVD88 / GEOID18",
+  "source_z_unit": "US survey foot",
+  "ept_horizontal_epsg": 3857,
+  "ept_z_unit": "metre",
+  "ept_vertical_datum": "NAVD88 / GEOID18, inferred preserved from source",
+  "evidence": "Three public EPT source records: transformed Z extrema equal original Z extrema times 1200/3937 to <1e-6 m. No second feet-to-metres conversion is needed.",
+  "source_checks": [
+    {
+      "metadata_file": "USGS_LPC_OK_Statewide_D22_2325000_335000.json",
+      "source_z_units": "US survey foot",
+      "source_z_range": [
+        857.7,
+        1185.39
+      ],
+      "ept_z_range": [
+        261.42748285496555,
+        361.30759461518903
+      ],
+      "ftUS_to_m_max_error": 2.2737367544323206e-13,
+      "pipeline": [
+        {
+          "filename": "/tmp/11153211642012399928.laz"
+        },
+        {
+          "out_srs": "EPSG:3857",
+          "type": "filters.reprojection"
+        }
+      ]
+    },
+    {
+      "metadata_file": "USGS_LPC_OK_Statewide_D22_2340000_335000.json",
+      "source_z_units": "US survey foot",
+      "source_z_range": [
+        795.98,
+        1026.68
+      ],
+      "ept_z_range": [
+        242.61518923037832,
+        312.9326898653796
+      ],
+      "ftUS_to_m_max_error": 1.7053025658242404e-13,
+      "pipeline": [
+        {
+          "filename": "/tmp/11440514247180600623.laz"
+        },
+        {
+          "out_srs": "EPSG:3857",
+          "type": "filters.reprojection"
+        }
+      ]
+    },
+    {
+      "metadata_file": "USGS_LPC_OK_Statewide_D22_2350000_375000.json",
+      "source_z_units": "US survey foot",
+      "source_z_range": [
+        751.2,
+        1064.54
+      ],
+      "ept_z_range": [
+        228.96621793243574,
+        324.47244094488167
+      ],
+      "ftUS_to_m_max_error": 1.7053025658242404e-13,
+      "pipeline": [
+        {
+          "filename": "/tmp/9471285957902476751.laz"
+        },
+        {
+          "out_srs": "EPSG:3857",
+          "type": "filters.reprojection"
+        }
+      ]
+    }
+  ],
+  "survey_start": "2022-12-17",
+  "survey_end": "2023-01-26",
+  "survey_report_url": "https://rockyweb.usgs.gov/vdelivery/Datasets/Staged/Elevation/metadata/OK_Statewide_D22/USGS_OK_Statewide_D22_Project_Report.pdf",
+  "catalog_datetime_warning": "EPT STAC datetime is 2026 catalog generation time, NOT acquisition time."
+}

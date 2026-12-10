@@ -1,0 +1,25 @@
+name: cushing-stage1
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.12
+  # One solver/channel owns the complete native ABI stack. No pip section.
+  - pdal
+  - python-pdal
+  - gdal
+  - rasterio
+  - geopandas
+  - shapely>=2,<3
+  - pyproj
+  - pyarrow
+  - numpy
+  - scipy
+  - pandas
+  - pystac-client
+  - planetary-computer
+  - requests
+  - pyyaml
+  - jsonschema
+  - matplotlib
+  - pytest

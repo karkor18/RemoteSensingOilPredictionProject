@@ -1,0 +1,26 @@
+name: cushing-stage2
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.12
+  - geopandas
+  - shapely
+  - pyproj
+  - rasterio
+  - pystac-client
+  - planetary-computer
+  - odc-stac
+  - xarray
+  - rioxarray
+  - pvlib
+  - numpy
+  - pandas
+  - scikit-learn
+  - lightgbm
+  - pyarrow
+  - requests
+  - python-dotenv
+  - matplotlib
+  - tqdm
+  - pytest

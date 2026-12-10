@@ -1,0 +1,16 @@
+{
+  "recorded_date": "2026-11-19",
+  "reviewer": "User",
+  "review_method": "QGIS visual QA, reported by user",
+  "inspected_layers": ["naip_2023_utm14n", "naip_2025_utm14n", "aoi", "chip grids", "lidar-pilot-tanks"],
+  "observations": [
+    "2023 NAIP is noticeably sharper than 2025 NAIP.",
+    "Tank counts match 1-for-1 from 2023 to 2025. Differences are temporary roof maintenance/staining, including one darkened deck in 2023 that is clean and active again in 2025.",
+    "OSM pilot polygons sit visibly inside the true steel rims on NAIP. Reviewed segmentation and circle fitting in M3 are required before LiDAR rim-height extraction in M4."
+  ],
+  "primary_naip_year": 2023,
+  "primary_uses": ["labeling", "segmentation", "circle fitting"],
+  "audit_naip_year": 2025,
+  "audit_uses": ["active status", "change audit"],
+  "milestone1_approval": "Pending full raster integrity validation and explicit user approval"
+}

@@ -1,0 +1,8 @@
+# Kaggle Linux only: shared pins, used as constraints by the two profiles.
+# Do not install this union directly: SamGeo requests headless OpenCV while
+# Ultralytics requests regular OpenCV. Use separate notebook environments.
+# Native geospatial packages must already come from conda-forge; freeze their
+# installed versions (and Kaggle torch/torchvision) in runtime constraints.
+# These are top-level pins, not a fully resolved Kaggle lockfile.
+segment-geospatial==1.4.2
+ultralytics==8.4.215

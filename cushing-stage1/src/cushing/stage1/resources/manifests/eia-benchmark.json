@@ -1,0 +1,14 @@
+{
+  "source_url": "https://www.eia.gov/petroleum/storagecapacity/crudeoilstorage.xlsx",
+  "source_sha256": "283fc78a92a8c04b50f5c92f61485906dd84d8a45d2837a0cf01227c6efa2176",
+  "retrieved_at": "2026-11-19T01:52:27.402640+00:00",
+  "worksheet_title": "Cushing, OK Commercial Crude Oil Stocks and Storage Capacity",
+  "worksheet_part": "xl/worksheets/sheet4.xml",
+  "survey_date": "2024-03-31",
+  "source_units": "thousand barrels",
+  "net_available_shell_capacity_bbl": 97742000.0,
+  "working_capacity_bbl": 78410000.0,
+  "shell_cell": "X9",
+  "working_cell": "X10",
+  "comparison_note": "Net available shell capacity is not identical to unrestricted geometric shell volume. Working capacity is a separate metric."
+}
