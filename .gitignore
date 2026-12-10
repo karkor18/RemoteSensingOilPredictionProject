@@ -39,6 +39,7 @@
 !/cushing-stage2/reports/
 /cushing-stage2/reports/*
 !/cushing-stage2/reports/STAGE2_FINAL_REPORT.md
+!/cushing-stage2/reports/s2_m3_ablation_table.csv
 
 # Keep internal notes, local handoffs and raw working data out of Git.
 docs/PORTFOLIO_SUMMARY.md

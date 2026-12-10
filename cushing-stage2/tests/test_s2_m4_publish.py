@@ -7,8 +7,8 @@ import pandas as pd
 import pytest
 
 from cushing_stage2 import forensics, live_forecast, publish_stage2
-from cushing_stage2.features import LIVE_MATRIX
-from cushing_stage2.metrics import commodity_metrics
+from cushing_stage2.features import LIVE_MATRIX, S1_RADAR_GAP, S1_SCENE_COUNT, radar_scene_counts
+from cushing_stage2.metrics import coverage_metrics
 from cushing_stage2.splits import WEEK
 from cushing_stage2.train_models import (
     FUSED, IMPORTANCE, LAG, LEVEL, MATRIX, MODELS, NOWCAST, PRED_LEVEL, PRED_WOW, PREDICTIONS,
@@ -43,6 +43,7 @@ def stage2(milestone):
         "s1_ascending_vh_db_14d": -22 + np.cos(week / 8),
         "s2_darkening_index_7d": 0.1 + np.sin(week / 8) / 10,
         "s1_ascending_pass_count_14d": 3,
+        "s1_descending_pass_count_14d": 0,
         "s1_ascending_capacity_frac_14d": 0.92,
         "s2_clear_capacity_frac_14d": 0.64,
     })
@@ -57,8 +58,9 @@ def stage2(milestone):
         prediction = heldout.assign(model=model, fold=np.where(heldout.index < 40, 1, 2),
                                     **{PRED_LEVEL: heldout[LEVEL] + error, PRED_WOW: heldout[WOW] + error})
         predictions.append(prediction)
-        scores.append({"model": model, "oof_weeks": len(heldout), **commodity_metrics(
+        scores.append({"model": model, **coverage_metrics(
             prediction[LEVEL], prediction[PRED_LEVEL], prediction[WOW], prediction[PRED_WOW],
+            radar_scene_counts(matrix).loc[heldout.index].ge(1),
         )})
     pd.concat(predictions).to_parquet(milestone / PREDICTIONS, index=False)
     pd.DataFrame(scores).to_csv(milestone / SCORES, index=False)
@@ -78,18 +80,20 @@ def test_forensics_regimes_and_miss_context(stage2):
     summary = pd.read_csv(root / forensics.FORENSICS_CSV)
     assert report["fridays_per_model"] == 79
     assert summary.groupby(["model", "dimension"]).weeks.sum().eq(79).all()
-    assert set(summary.regime) == set(forensics.SEASONS + forensics.CLOUD_GAPS + forensics.INVENTORY_REGIMES)
+    assert set(summary.regime) == set(forensics.SEASONS + forensics.CLOUD_GAPS + forensics.INVENTORY_REGIMES
+                                      + forensics.RADAR_REGIMES)
     group = summary.query("model == @FUSED and regime == 'Unknown'").iloc[0]
-    assert group.mae_mmbbl == 7.5
-    assert group.bias_mmbbl == -7.5
+    assert group.mae_mmbbl == 9
+    assert group.bias_mmbbl == -9
     misses = report["largest_absolute_misses"][FUSED]
     assert len(misses) == 10
     assert misses[0][WEEK] == "2024-02-02"
-    assert misses[0][forensics.ABS_ERROR] == 7.5
+    assert misses[0][forensics.ABS_ERROR] == 9
     assert misses[0][forensics.CLOUD_AGE] is None
     assert misses[0]["s1_ascending_pass_count_14d"] == 3
     assert misses[0]["s1_ascending_capacity_frac_14d"] == 0.92
-    assert misses[0]["s1_descending_pass_count_14d"] is None
+    assert misses[0]["s1_descending_pass_count_14d"] == 0
+    assert misses[0][S1_SCENE_COUNT] == 3 and misses[0][S1_RADAR_GAP] is False
     _, _, joined = forensics.analyze(*forensics.load_inputs(root))
     assert joined.loc[joined[LEVEL].isin([30., 50.]), "inventory_regime"].eq("Mid 30–50M").all()
     assert joined.loc[joined[forensics.CLOUD_AGE].eq(14.), "cloud_gap"].eq(">7–14 days").all()
@@ -126,6 +130,8 @@ def test_publish_includes_matched_scalar_baselines_and_shadow_demo(stage2, monke
 
     assert publish_stage2.main([], root=root) == 0
     report = (root / publish_stage2.REPORT).read_text(encoding="utf-8")
+    assert "Radar-active weeks (N=79)" in report
+    assert "calendar_only_lgbm" in report
     assert all(f"`{baseline}`" in report for baseline in SCALAR_MODELS.values())
     assert f"(figures/{demo.name})" in report
 
@@ -145,11 +151,15 @@ def test_publish_live_and_project_progress(stage2, capsys):
         assert f"(figures/{name})" in report
 
     target = matrix[WEEK].iloc[-1] + pd.Timedelta(weeks=1)
-    future = matrix.iloc[[-1]].assign(**{WEEK: [target], LEVEL: [np.nan], WOW: [np.nan]})
+    future = matrix.iloc[[-1]].assign(**{WEEK: [target], LEVEL: [np.nan], WOW: [np.nan],
+                                        "s1_ascending_pass_count_14d": 0, "s1_ascending_vh_db_14d": np.nan})
     pd.concat([matrix, future]).to_parquet(root / LIVE_MATRIX, index=False)
     now = (target + pd.Timedelta(days=1)).to_pydatetime().replace(tzinfo=timezone.utc)
     assert live_forecast.main([], root=root, now=now) == 0
     receipt = json.loads((root / live_forecast.FORECAST).read_text(encoding="utf-8"))
+    assert receipt["coverage"][S1_SCENE_COUNT] == 0
+    assert receipt["coverage"][S1_RADAR_GAP] is True
+    assert receipt["warnings"] == [live_forecast.RADAR_GAP_WARNING]
     assert receipt["target_friday"] == receipt["latest_completed_friday"] == target.date().isoformat()
     assert receipt["feature_staleness_weeks"] == 0
     assert receipt["feature_matrix"] == LIVE_MATRIX
@@ -163,7 +173,9 @@ def test_publish_live_and_project_progress(stage2, capsys):
     assert fused["training_last_friday"] < receipt["target_friday"]
     assert nowcast["estimate_inventory_mmbbl"] == pytest.approx(
         nowcast["eia_lag_inventory_mmbbl"] + nowcast["estimate_wow_change_mmbbl"])
-    assert "5/5 milestones (100%)" in capsys.readouterr().out
+    captured = capsys.readouterr()
+    assert "5/5 milestones (100%)" in captured.out
+    assert live_forecast.RADAR_GAP_WARNING in captured.err
     assert "5/5 milestones (100%)" in (root / "reports/PROGRESS.md").read_text(encoding="utf-8")
 
 

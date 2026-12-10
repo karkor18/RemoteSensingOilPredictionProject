@@ -31,6 +31,27 @@ The backtest scores January 2020 through November 2026 using earlier weeks for t
 
 ![Satellite-only held-out weekly inventory estimates and published EIA stocks](assets/figures/s2_hero_forecast_timeseries.png)
 
+## Walk-forward ablation
+
+All models use the same 14 expanding folds. The radar-active columns rescore the same predictions for Fridays with at least one usable Sentinel-1 pass across both orbits in the prior 14 days. MAE is in million barrels. The calendar-only model uses annual sine and cosine as its only predictors.
+
+| Model | All weeks (N=356) R² | MAE | MAPE (%) | Radar-active weeks (N=340) R² | MAE | MAPE (%) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `naive_persistence` | 0.983 | 1.10 | 3.45 | 0.983 | 1.09 | 3.41 |
+| `calendar_only_lgbm` | -0.387 | 11.36 | 40.44 | -0.362 | 11.35 | 40.04 |
+| `physics_linear_scalar` | -0.198 | 10.59 | 37.71 | -0.172 | 10.56 | 37.28 |
+| `physics_linear` | 0.064 | 8.95 | 30.90 | 0.082 | 8.93 | 30.51 |
+| `s2_only_lgbm_scalar` | 0.096 | 8.24 | 27.24 | 0.110 | 8.24 | 26.90 |
+| `s2_only_lgbm` | 0.284 | 6.88 | 22.18 | 0.304 | 6.85 | 21.79 |
+| `s1_only_lgbm` | 0.775 | 3.79 | 12.51 | 0.842 | 3.44 | 10.91 |
+| `fused_s1_s2_lgbm_scalar` | 0.788 | 3.71 | 11.95 | 0.844 | 3.43 | 10.66 |
+| `fused_s1_s2_lgbm` | 0.794 | 3.67 | 11.91 | 0.845 | 3.40 | 10.69 |
+| `fused_s1_s2_nowcast_lgbm` | 0.980 | 1.18 | 3.75 | 0.980 | 1.18 | 3.69 |
+
+The 16 radar-gap Fridays had 9.27M bbl fusion MAE. On 2022-03-04, fusion estimated 47.37M bbl against 22.22M bbl reported, with zero usable SAR passes. The weekly matrix records `s1_scene_count_14d` and `s1_radar_gap_14d`, and the live forecast warns on a gap.
+
+**SAR layover check.** A 15 m rim at 37 degrees shifts 19.91 m toward the radar in the geometry test. Synthetic extraction verifies a westward shift on ascending passes and eastward on descending passes. The historical unshifted fusion result was R² 0.794198 and MAE 3.667286M bbl. Adjusted historical scores are unavailable because the offline cache holds summaries and the Planetary Computer endpoint did not resolve locally. [Experiment setup and matched-scene commands](cushing-stage2/reports/STAGE2_FINAL_REPORT.md#sar-layover-check).
+
 <details>
 <summary>Detection, capacity and sensor figures</summary>
 
@@ -52,18 +73,18 @@ The backtest scores January 2020 through November 2026 using earlier weeks for t
 
 ## Download & Verify in 3 Steps
 
-1. **Clone the repository.** Run the commands in PowerShell with Miniforge, Git and the GitHub CLI installed. Replace `OWNER/REPOSITORY` with the public repository path.
+1. **Clone the repository.** Run the commands in PowerShell with Miniforge, Git and the GitHub CLI installed.
 
    ```powershell
-   $cushingRepo = 'OWNER/REPOSITORY'
+   $cushingRepo = 'karkor18/RemoteSensingOilPredictionProject'
    git clone ('https://github.com/' + $cushingRepo + '.git') cushing
    Set-Location .\cushing
    ```
 
-2. **Place the three `v1.0` Release assets in `data/`.** Once the release is published, download `cushing_tanks_3d.parquet`, `weekly_feature_matrix.parquet` and `best.pt`. Copy the Parquets to the locations the pipelines expect. `data/best.pt` is the checkpoint for Stage 1 inference on Kaggle.
+2. **Place the [`v1.0` Release](https://github.com/karkor18/RemoteSensingOilPredictionProject/releases/tag/v1.0) Parquets in `data/`.** Once published, download [`cushing_tanks_3d.parquet`](https://github.com/karkor18/RemoteSensingOilPredictionProject/releases/download/v1.0/cushing_tanks_3d.parquet) and [`weekly_feature_matrix.parquet`](https://github.com/karkor18/RemoteSensingOilPredictionProject/releases/download/v1.0/weekly_feature_matrix.parquet). Copy the files to the pipeline input paths below. The staged `best.pt` checkpoint is separate from these two release assets and remains local pending confirmation of its Ultralytics redistribution terms. [Ultralytics licensing](https://www.ultralytics.com/license)
 
    ```powershell
-   gh release download v1.0 --repo $cushingRepo --dir .\data --pattern cushing_tanks_3d.parquet --pattern weekly_feature_matrix.parquet --pattern best.pt
+   gh release download v1.0 --repo $cushingRepo --dir .\data --pattern cushing_tanks_3d.parquet --pattern weekly_feature_matrix.parquet
    New-Item -ItemType Directory -Force .\cushing-stage1\data\final, .\cushing-stage2\data\processed | Out-Null
    Copy-Item .\data\cushing_tanks_3d.parquet .\cushing-stage1\data\final\
    Copy-Item .\data\weekly_feature_matrix.parquet .\cushing-stage2\data\processed\

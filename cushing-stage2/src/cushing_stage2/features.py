@@ -215,6 +215,39 @@ def _weighted(tank_means, weights):
     return numer / denom.where(denom > 0)
 
 
+S1_SCENE_COUNT = "s1_scene_count_14d"
+S1_RADAR_GAP = "s1_radar_gap_14d"
+
+
+def radar_scene_counts(matrix: pd.DataFrame) -> pd.Series:
+    """Read the combined count or derive it from a legacy per-orbit matrix."""
+    if S1_SCENE_COUNT in matrix:
+        counts = matrix[S1_SCENE_COUNT]
+    else:
+        columns = [f"s1_{orbit}_pass_count_14d" for orbit in ORBITS]
+        counts = matrix.reindex(columns=columns).sum(axis=1, min_count=len(columns))
+    invalid = counts.notna() & (~np.isfinite(counts) | counts.lt(0) | counts.mod(1).ne(0))
+    if invalid.any():
+        raise ValueError("Sentinel-1 scene counts must be nonnegative integers or missing.")
+    return counts.astype("Int64")
+
+
+def radar_window_features(by_orbit, cutoff, days, weights, total) -> dict:
+    record = {}
+    for orbit, history in by_orbit.items():
+        passes = _window(history, cutoff, days)
+        means = passes.groupby("tank_id")[SAR_FEATURES].mean()
+        prefix, suffix = f"s1_{orbit}_", f"_{days}d"
+        record[prefix + "pass_count" + suffix] = len(passes.reset_index()[[TIME, "relative_orbit"]].drop_duplicates())
+        record[prefix + "capacity_frac" + suffix] = weights.reindex(means.index).sum() / total
+        record.update({prefix + key + suffix: val for key, val in _weighted(means, weights).items()})
+    return record
+
+
+def radar_histories(radar):
+    return {orbit: radar.loc[radar.orbit_state.eq(orbit)].set_index(TIME).sort_index() for orbit in ORBITS}
+
+
 def weekly_features(eia: pd.DataFrame, tanks: pd.DataFrame, optical: pd.DataFrame,
                     radar: pd.DataFrame) -> pd.DataFrame:
     """Preserve every EIA Friday. Its stock and change columns are targets."""
@@ -228,7 +261,7 @@ def weekly_features(eia: pd.DataFrame, tanks: pd.DataFrame, optical: pd.DataFram
     last_clear = pd.Series(pd.NaT, index=tanks.index, dtype="datetime64[ns, UTC]")
     cursor = 0
     s2 = optical.set_index(TIME).sort_index()
-    by_orbit = {orbit: radar.loc[radar.orbit_state.eq(orbit)].set_index(TIME).sort_index() for orbit in ORBITS}
+    by_orbit = radar_histories(radar)
     records = []
     with progress("Aggregating UTC Fridays", total=len(dates), unit="week", mininterval=0.2) as bar:
         for friday in dates.sort_values():
@@ -251,17 +284,13 @@ def weekly_features(eia: pd.DataFrame, tanks: pd.DataFrame, optical: pd.DataFram
                 fitted = means.index[means.sim_fill_frac.notna()]
                 record["s2_sim_capacity_frac" + suffix] = weights.reindex(fitted).sum() / total
                 record.update({f"s2_{key}{suffix}": value for key, value in _weighted(means, weights).items()})
-                for orbit, history in by_orbit.items():
-                    passes = _window(history, cutoff, days)
-                    means = passes.groupby("tank_id")[SAR_FEATURES].mean()
-                    prefix = f"s1_{orbit}_"
-                    record[prefix + "pass_count" + suffix] = len(passes.reset_index()[[TIME, "relative_orbit"]].drop_duplicates())
-                    record[prefix + "capacity_frac" + suffix] = weights.reindex(means.index).sum() / total
-                    record.update({prefix + key + suffix: val for key, val in _weighted(means, weights).items()})
+                record.update(radar_window_features(by_orbit, cutoff, days, weights, total))
             records.append(record)
             bar.update()
     summary = pd.DataFrame.from_records(records)
     summary[WEEK] = summary[WEEK].dt.tz_localize(None)
+    summary[S1_SCENE_COUNT] = radar_scene_counts(summary)
+    summary[S1_RADAR_GAP] = summary[S1_SCENE_COUNT].eq(0)
     return eia.assign(**{WEEK: dates.dt.tz_localize(None)}).merge(summary, on=WEEK, validate="one_to_one", how="left")
 
 
@@ -326,6 +355,7 @@ def build_matrix(root: Path, registry_path: Path, patch_path: Path | None = None
         "s2_clear_with_patch": int(optical.patch_supplied.sum()), "s2_successful_fits": int(optical.sim_fill_frac.count()),
         "s2_clear_scalar_only": int((~optical.patch_supplied).sum()),
         "s1_valid_tank_passes": {orbit: int(radar.orbit_state.eq(orbit).sum()) for orbit in ORBITS},
+        "s1_radar_gap_weeks_14d": int(matrix[S1_RADAR_GAP].sum()),
     }
     with progress("Publishing M2 outputs", total=2, unit="file") as bar, project_lock(root):
         previous = output.read_bytes() if output.exists() else None

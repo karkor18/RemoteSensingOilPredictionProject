@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .features import ORBITS, WINDOWS
+from .features import ORBITS, S1_RADAR_GAP, S1_SCENE_COUNT, WINDOWS, radar_scene_counts
 from .progress import ROOT, progress, project_lock, write_bytes
 from .splits import WEEK, friday_dates
 from .train_models import FUSED, LEVEL, MATRIX, NOWCAST, PRED_LEVEL, PREDICTIONS, RECEIPT
@@ -23,6 +23,7 @@ MODELS = (FUSED, NOWCAST)
 SEASONS = ("Winter DJF", "Spring MAM", "Summer JJA", "Fall SON")
 CLOUD_GAPS = ("0–7 days", ">7–14 days", ">14–28 days", ">28 days", "Unknown")
 INVENTORY_REGIMES = ("Low <30M", "Mid 30–50M", "High >50M")
+RADAR_REGIMES = ("Radar-active", "Radar gap", "Unknown")
 CLOUD_AGE = "s2_days_since_clear_pass"
 COVERAGE = (
     CLOUD_AGE,
@@ -30,6 +31,8 @@ COVERAGE = (
     *(f"s2_clear_capacity_frac_{days}d" for days in WINDOWS),
     *(f"s1_{orbit}_{stat}_{days}d" for orbit in ORBITS for days in WINDOWS
       for stat in ("pass_count", "capacity_frac")),
+    S1_SCENE_COUNT,
+    S1_RADAR_GAP,
 )
 ERROR = "error_mmbbl"
 ABS_ERROR = "absolute_error_mmbbl"
@@ -52,6 +55,8 @@ def analyze(oof: pd.DataFrame, matrix: pd.DataFrame) -> tuple[dict, pd.DataFrame
     """Return the report, flat regime summary, and rows used for diagnostics."""
     matrix = matrix.copy()
     matrix[WEEK] = friday_dates(matrix)
+    matrix[S1_SCENE_COUNT] = radar_scene_counts(matrix)
+    matrix[S1_RADAR_GAP] = matrix[S1_SCENE_COUNT].eq(0)
     coverage = matrix.set_index(WEEK).reindex(columns=COVERAGE)
     rows = oof.loc[oof["model"].isin(MODELS)].copy().sort_values(WEEK)
     if len(rows["model"].unique()) != len(MODELS) or rows.duplicated(["model", WEEK]).any():
@@ -64,7 +69,7 @@ def analyze(oof: pd.DataFrame, matrix: pd.DataFrame) -> tuple[dict, pd.DataFrame
     if not np.array_equal(rows.loc[rows["model"].eq(FUSED), LEVEL],
                           rows.loc[rows["model"].eq(NOWCAST), LEVEL]):
         raise ValueError("The fused models have different actuals for the same Friday.")
-    rows = rows.join(coverage, on=WEEK, validate="many_to_one")
+    rows = rows.drop(columns=list(COVERAGE), errors="ignore").join(coverage, on=WEEK, validate="many_to_one")
     rows[list(COVERAGE)] = rows[list(COVERAGE)].replace([np.inf, -np.inf], np.nan)
     if rows[CLOUD_AGE].lt(0).any():
         raise ValueError("Clear-pass age cannot be negative.")
@@ -75,11 +80,13 @@ def analyze(oof: pd.DataFrame, matrix: pd.DataFrame) -> tuple[dict, pd.DataFrame
         [rows[LEVEL].lt(30), rows[LEVEL].gt(50)],
         [INVENTORY_REGIMES[0], INVENTORY_REGIMES[2]], default=INVENTORY_REGIMES[1],
     )
+    rows["radar_coverage"] = rows[S1_RADAR_GAP].map({False: RADAR_REGIMES[0], True: RADAR_REGIMES[1]}).fillna(RADAR_REGIMES[2])
     rows[ERROR] = rows[PRED_LEVEL] - rows[LEVEL]
     rows[ABS_ERROR] = rows[ERROR].abs()
     summary = []
     misses = {}
-    regimes = {"season": SEASONS, "cloud_gap": CLOUD_GAPS, "inventory_regime": INVENTORY_REGIMES}
+    regimes = {"season": SEASONS, "cloud_gap": CLOUD_GAPS, "inventory_regime": INVENTORY_REGIMES,
+               "radar_coverage": RADAR_REGIMES}
     with progress("Summarizing OOF errors", total=len(MODELS) * (len(regimes) + 1), unit="group") as bar:
         for model in MODELS:
             model_rows = rows.loc[rows["model"].eq(model)]

@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 
 from . import eia_client
-from .features import LIVE_FEATURE_RECEIPT, LIVE_MATRIX
+from .features import LIVE_FEATURE_RECEIPT, LIVE_MATRIX, S1_RADAR_GAP, S1_SCENE_COUNT, radar_scene_counts
 from .forensics import COVERAGE
 from .progress import ROOT, finish_run, progress, project_lock, write_bytes
 from .splits import ONE_WEEK, WEEK, friday_dates
@@ -20,6 +20,7 @@ from .train_models import FUSED, LAG, LEVEL, MATRIX, NOWCAST, PHYSICS, WOW, _lgb
 
 EIA = "data/processed/eia_cushing_weekly.parquet"
 FORECAST = "reports/s2_m4_latest_forecast.json"
+RADAR_GAP_WARNING = "[WARNING: No Sentinel-1 SAR passes in trailing 14 days \u2014 degraded confidence]"
 
 
 def latest_completed_friday(now: datetime) -> pd.Timestamp:
@@ -37,6 +38,10 @@ def forecast(root: Path, *, now: datetime, refreshed_eia: bool = False) -> dict:
     if len(matrix) < 3:
         raise ValueError("The feature matrix needs at least three completed Fridays.")
     target = matrix.iloc[-1][WEEK]
+    matrix[S1_SCENE_COUNT] = radar_scene_counts(matrix)
+    matrix[S1_RADAR_GAP] = matrix[S1_SCENE_COUNT].eq(0)
+    gap = matrix[S1_RADAR_GAP].iloc[-1]
+    warnings = [RADAR_GAP_WARNING] if pd.notna(gap) and gap else []
     past = matrix[WEEK].lt(target)
     levels = matrix[LEVEL].astype(float).where(past, np.nan)
     latest_eia = None
@@ -57,7 +62,8 @@ def forecast(root: Path, *, now: datetime, refreshed_eia: bool = False) -> dict:
         regex=r"^s1_(ascending|descending)_(vv|vh)_db_|^s2_(pad_brightness_ratio|darkening_index|sim_fill_frac)_",
     )
     if not measurements.iloc[-1].notna().any():
-        raise ValueError(f"No satellite inputs for {target.date()}. Update the satellite observations and rebuild the live matrix.")
+        message = f"No satellite inputs for {target.date()}. Update the satellite observations and rebuild the live matrix."
+        raise ValueError(" ".join([*warnings, message]))
     historical = past & (matrix.index >= start) & matrix[LEVEL].notna()
     change_history = historical & matrix[WOW].notna()
     if historical.sum() < 2 or not change_history.any():
@@ -105,6 +111,7 @@ def forecast(root: Path, *, now: datetime, refreshed_eia: bool = False) -> dict:
         "eia_cache_latest_friday": latest_eia,
         "eia_history": "Current cached values take precedence over matrix labels. Only Fridays before the target enter training.",
         "coverage": json.loads(context.to_json(double_precision=15)),
+        "warnings": warnings,
         "models": estimates,
     }
 
@@ -129,6 +136,8 @@ def main(argv=None, *, root: Path = ROOT, now: datetime | None = None) -> int:
     print(f"Friday estimate for {receipt['target_friday']} (million barrels)")
     for model, result in receipt["models"].items():
         print(f"  {model}  {result['estimate_inventory_mmbbl']:.3f}")
+    for warning in receipt["warnings"]:
+        print(warning, file=sys.stderr)
     if receipt["feature_staleness_weeks"]:
         print(f"Latest completed Friday: {receipt['latest_completed_friday']}. "
               f"The feature matrix is {receipt['feature_staleness_weeks']} week(s) behind.", file=sys.stderr)

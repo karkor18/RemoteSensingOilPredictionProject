@@ -222,6 +222,7 @@ def test_cli_catalog_extract_merge_and_resume_offline(monkeypatch, tmp_path, tan
     optical = SimpleNamespace(id="s2-item", datetime=timestamp, assets={}, properties={"proj:epsg": EPSG})
     radar = SimpleNamespace(id="s1-item", datetime=timestamp, assets={}, properties={
         "proj:epsg": EPSG, "sat:orbit_state": "descending", "sat:relative_orbit": 41,
+        "view:incidence_angle": 37., "view:azimuth": 283.,
     })
     client = Mock()
     client.search.return_value.pages.side_effect = [iter([[optical]]), iter([[radar]])]
@@ -238,11 +239,11 @@ def test_cli_catalog_extract_merge_and_resume_offline(monkeypatch, tmp_path, tan
         angles = extract_s2.solar_angles(scene["datetime_utc"], grid.centroid_lonlat)
         return [{**row, **angles} for row in extract_s2.optical_observations(zones, bands, np.full(grid.shape, 5))]
 
-    def s1_scene(collection, scene, grid, zones):
-        return extract_s1.sar_observations(zones, np.full(grid.shape, 0.1), np.full(grid.shape, 0.01))
-
     monkeypatch.setattr(extract_s2, "extract_scene", s2_scene)
-    monkeypatch.setattr(extract_s1, "extract_scene", s1_scene)
+    sar_item = SimpleNamespace(assets={"vv": "vv", "vh": "vh"}, properties=radar.properties)
+    monkeypatch.setattr(extract_s1, "signed_scene", lambda *_: sar_item)
+    monkeypatch.setattr(extract_s1, "read_aoi_band",
+                        lambda asset, grid, **_: np.full(grid.shape, 0.1 if asset == "vv" else 0.01))
     assert extract_s2.main(cli_args, root=tmp_path) == 0
     assert extract_s1.main(cli_args, root=tmp_path) == 0
     assert "5/5 tasks" in capsys.readouterr().out
@@ -256,6 +257,13 @@ def test_cli_catalog_extract_merge_and_resume_offline(monkeypatch, tmp_path, tan
     for sensor in ("s1", "s2"):
         receipt = json.loads((reports / f"s2_m1_{sensor}_extraction_receipt.json").read_text(encoding="utf-8"))
         assert receipt["weekly_valid_tank_counts"] == {"2026-11-13": 1}
+
+    original = (processed / "s1_tank_observations.parquet").read_bytes()
+    assert extract_s1.main([*cli_args, "--layover"], root=tmp_path) == 0
+    shifted = pq.read_table(processed / "s1_layover_tank_observations.parquet").to_pylist()
+    assert shifted[0]["layover_east_m"] > 0
+    assert shifted[0]["layover_incidence_deg"] == 37
+    assert (processed / "s1_tank_observations.parquet").read_bytes() == original
 
     open_catalog.reset_mock()
     assert extract_s2.main(cli_args, root=tmp_path) == 0

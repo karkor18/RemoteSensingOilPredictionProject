@@ -32,6 +32,11 @@ class Grid:
     def bbox_wgs84(self) -> tuple[float, float, float, float]:
         return TO_WGS84.transform_bounds(*self.bounds)
 
+    def pixel_centers(self) -> tuple[np.ndarray, np.ndarray]:
+        height, width = self.shape
+        return (self.bounds[0] + RESOLUTION_M * (np.arange(width) + 0.5),
+                self.bounds[3] - RESOLUTION_M * (np.arange(height) + 0.5))
+
 
 @dataclass(frozen=True)
 class TankZones:
@@ -61,6 +66,15 @@ def load_cushing(path: Path) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame, Grid]:
     return tanks, registry, build_grid(tanks)
 
 
+def pixel_distances(x_pixels, y_pixels, x, y, radius, limit):
+    """Return local flat pixel indices and distances in units of tank radius."""
+    cols = np.flatnonzero(np.abs(x_pixels - x) <= limit * radius)
+    rows = np.flatnonzero(np.abs(y_pixels - y) <= limit * radius)
+    indexes = rows[:, None] * len(x_pixels) + cols[None, :]
+    distance = np.hypot(x_pixels[cols][None, :] - x, y_pixels[rows][:, None] - y) / radius
+    return indexes, distance
+
+
 def tank_zones(tanks: gpd.GeoDataFrame, neighbors: gpd.GeoDataFrame, grid: Grid) -> list[TankZones]:
     centers = tanks.geometry.centroid
     x_center = tanks["center_x"] if "center_x" in tanks else centers.x
@@ -72,16 +86,11 @@ def tank_zones(tanks: gpd.GeoDataFrame, neighbors: gpd.GeoDataFrame, grid: Grid)
     footprints = rasterize(
         neighbors.geometry, out_shape=grid.shape, transform=grid.transform, dtype="uint8",
     ).ravel().astype(bool)
-    height, width = grid.shape
-    x_pixels = grid.bounds[0] + RESOLUTION_M * (np.arange(width) + 0.5)
-    y_pixels = grid.bounds[3] - RESOLUTION_M * (np.arange(height) + 0.5)
+    x_pixels, y_pixels = grid.pixel_centers()
     zones = []
     with progress("Preparing tank pixel masks", total=len(tanks), unit="tank") as bar:
         for tank_id, x, y, radius in zip(tanks["tank_id"], x_center, y_center, radii, strict=True):
-            cols = np.flatnonzero(np.abs(x_pixels - x) <= 1.8 * radius)
-            rows = np.flatnonzero(np.abs(y_pixels - y) <= 1.8 * radius)
-            indexes = rows[:, None] * width + cols[None, :]
-            distance = np.hypot(x_pixels[cols][None, :] - x, y_pixels[rows][:, None] - y) / radius
+            indexes, distance = pixel_distances(x_pixels, y_pixels, x, y, radius, 1.8)
             exterior = (distance >= 1.2) & (distance <= 1.8) & ~footprints[indexes]
             zones.append(TankZones(
                 str(tank_id), indexes[distance <= 0.9], indexes[exterior],

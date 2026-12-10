@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import sys
 from io import BytesIO
 from pathlib import Path
@@ -19,10 +20,13 @@ from matplotlib.ticker import FuncFormatter
 
 from .forensics import (CLOUD_AGE, ERROR, FORENSICS_CSV, FORENSICS_JSON, SEASONS, analyze,
                         forensics_outputs, load_inputs, write_outputs)
+from .layover_ablation import LAYOVER_ABLATION
+from .metrics import ablation_table
 from .plot_shadow_demo import DEMO_FIGURE
 from .progress import ROOT, finish_run, progress, project_lock
+from .sentinel_checkpoints import _sha_file
 from .splits import WEEK
-from .train_models import (FUSED, IMPORTANCE, LEVEL, MODELS, NOWCAST, PERSISTENCE, PHYSICS, PRED_LEVEL,
+from .train_models import (CALENDAR, FUSED, IMPORTANCE, LEVEL, MATRIX, MODELS, NOWCAST, PERSISTENCE, PHYSICS, PRED_LEVEL,
                            S2, SCALAR_MODELS, SCORES)
 
 REPORT = "reports/STAGE2_FINAL_REPORT.md"
@@ -70,6 +74,10 @@ def _hero(oof, scores, dates):
 def _ladder(scores):
     have_baselines = SCALAR_MODELS[PHYSICS] in scores.index
     models, labels, colors = [], [], []
+    if CALENDAR in scores.index:
+        models.append(CALENDAR)
+        labels.append("Calendar only")
+        colors.append(MUTED)
     for model, label, color in zip(LADDER, LADDER_LABELS, (GRID, "#9aafbe", STEEL, TEAL), strict=True):
         if have_baselines and model in SCALAR_MODELS:
             models.append(SCALAR_MODELS[model])
@@ -153,16 +161,13 @@ def _render(draw, *args):
             plt.close(fig)
 
 
-def _report(scores, importance, forensics, fold_count, *, has_demo=False):
+def _report(scores, importance, forensics, fold_count, *, has_demo=False, layover=None):
     date_range = f"{forensics['first_friday']} through {forensics['last_friday']}"
     weeks = forensics["fridays_per_model"]
-    metrics = ("oof_weeks", "mae_mmbbl", "rmse_mmbbl", "mape_pct", "r2", "bias_mmbbl", "wow_directional_accuracy")
-    headings = ("OOF weeks", "MAE", "RMSE", "MAPE (%)", "R²", "Bias", "WoW direction (fraction)")
-    table = ["| Model | " + " | ".join(headings) + " |",
-             "| --- | " + " | ".join("---:" for _ in metrics) + " |"]
-    for model in scores.index:
-        values = [scores.loc[model, key] or "—" for key in metrics]
-        table.append(f"| `{model}` | " + " | ".join(values) + " |")
+    table = ablation_table(scores.reset_index().to_dict("records"))
+    layover_summary = "The headline scores use the original SAR masks. A matched layover result is pending."
+    if layover is not None:
+        layover_summary = ablation_table({"model": name, **row} for name, row in layover["scores"].items())
 
     findings = []
     for model in (FUSED, NOWCAST):
@@ -213,9 +218,10 @@ def _report(scores, importance, forensics, fold_count, *, has_demo=False):
         f"Sentinel-1 alone reached {mae[S1]:.2f} million bbl MAE and R² {r2[S1]:.3f}.", "",
         f"![Actual EIA stocks and held-out satellite predictions](figures/{FIGURES[0]})", "",
         "## Ablation on identical held-out weeks", "",
-        "Bbl error metrics are in millions. Bias is predicted minus actual. Direction is the fraction "
-        "of nonflat actual weeks with the correct build or draw sign.", "",
-        *table, "", "[Exact S2-M3 ablation CSV](s2_m3_ablation_table.csv)", "",
+        "MAE is in million barrels. Radar-active weeks have at least one usable Sentinel-1 pass across both "
+        "orbits in the prior 14 days. The two columns score the same predictions without refitting. "
+        "The calendar-only model uses annual sine and cosine on the same folds.", "",
+        table, "", "[Full ablation CSV](s2_m3_ablation_table.csv)", "",
         f"![Progressive sensor ladder with MAE and R²](figures/{FIGURES[1]})", "",
         f"With prior EIA stocks available, persistence had {mae[PERSISTENCE]:.2f} million bbl MAE. "
         f"The fitted EIA-lag nowcast had {mae[NOWCAST]:.2f} million bbl MAE. "
@@ -228,6 +234,10 @@ def _report(scores, importance, forensics, fold_count, *, has_demo=False):
         "Split gain measures usefulness within the fitted model, including correlations among features.", "",
         *optical,
         f"![Top twelve mean LightGBM gains with the SAR rim contrast highlighted](figures/{FIGURES[2]})", "",
+        "## SAR layover check", "",
+        layover_summary, "",
+        "The layover comparison matches scene/tank pairs and folds. Its radar-active subset requires "
+        "usable radar coverage in both mask variants.", "",
         "## Error forensics", "",
         "Cloud-gap groups use the capacity-weighted clear-pass age, with a separate group for unknown ages. "
         "Inventory groups use the actual Friday level. Regime results are descriptive and sample sizes vary.", "",
@@ -272,8 +282,12 @@ def publish(root):
             bar.set_postfix_str(name, refresh=False)
             files[f"reports/figures/{name}"] = _render(draw, *args)
             bar.update()
+    layover_path = root / LAYOVER_ABLATION
+    layover = json.loads(layover_path.read_text(encoding="utf-8")) if layover_path.is_file() else None
+    if layover is not None and layover["matrix_sha256"] != _sha_file(root / MATRIX):
+        layover = None
     files[REPORT] = _report(scores, importance, forensics, oof["fold"].nunique(),
-                            has_demo=(root / DEMO_FIGURE).is_file())
+                            has_demo=(root / DEMO_FIGURE).is_file(), layover=layover)
     write_outputs(root, files)
     return files.keys()
 

@@ -18,8 +18,8 @@ from sklearn.linear_model import Ridge
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from .features import OPTICAL, ORBITS, SAR_FEATURES, SIM, WINDOWS
-from .metrics import commodity_metrics
+from .features import OPTICAL, ORBITS, S1_RADAR_GAP, S1_SCENE_COUNT, SAR_FEATURES, SIM, WINDOWS, radar_scene_counts
+from .metrics import ablation_table, coverage_metrics
 from .progress import ROOT, finish_run, progress, project_lock, write_bytes
 from .splits import WEEK, friday_dates, walk_forward_splits
 
@@ -29,11 +29,12 @@ LAG = "lag_inventory_mmbbl"
 PRED_LEVEL = "pred_inventory_mmbbl"
 PRED_WOW = "pred_wow_change_mmbbl"
 PERSISTENCE = "naive_persistence"
+CALENDAR = "calendar_only_lgbm"
 PHYSICS = "physics_linear"
 S2 = "s2_only_lgbm"
 FUSED = "fused_s1_s2_lgbm"
 NOWCAST = "fused_s1_s2_nowcast_lgbm"
-MODELS = (PERSISTENCE, PHYSICS, S2, "s1_only_lgbm", FUSED, NOWCAST)
+MODELS = (PERSISTENCE, CALENDAR, PHYSICS, S2, "s1_only_lgbm", FUSED, NOWCAST)
 SCALAR_MODELS = {model: f"{model}_scalar" for model in (PHYSICS, S2, FUSED)}
 MATRIX = "data/processed/weekly_feature_matrix.parquet"
 SCORES = "reports/s2_m3_ablation_table.csv"
@@ -69,6 +70,7 @@ def _model_inputs(matrix: pd.DataFrame) -> tuple[dict[str, pd.DataFrame], int]:
     radar_inputs = signals.loc[:, signals.columns.isin(s1)]
     physics = signals.loc[:, signals.columns.str.startswith(("s2_sim_fill_frac_", "s2_darkening_index_"))]
     return {
+        CALENDAR: calendar,
         PHYSICS: physics,
         S2: pd.concat([optical_inputs, calendar], axis=1),
         "s1_only_lgbm": pd.concat([radar_inputs, calendar], axis=1),
@@ -113,6 +115,8 @@ def _evaluate(matrix: pd.DataFrame, min_train_weeks: int, test_weeks: int):
         raise ValueError("The weekly matrix requires finite EIA levels and changes after the first Friday.")
     # The calendar check guarantees a shift of one row is exactly seven days.
     matrix[LAG] = matrix[LEVEL].shift(1)
+    matrix[S1_SCENE_COUNT] = radar_scene_counts(matrix)
+    matrix[S1_RADAR_GAP] = matrix[S1_SCENE_COUNT].eq(0)
     inputs, start = _model_inputs(matrix)
     models = list(MODELS)
     if inputs[PHYSICS].filter(like="sim_fill_frac").notna().any().any():
@@ -165,7 +169,7 @@ def _evaluate(matrix: pd.DataFrame, min_train_weeks: int, test_weeks: int):
                     level = previous_level + prediction if model == NOWCAST else prediction
                 wow = prediction if model == NOWCAST else level - previous_level
                 fold["features"][model] = columns
-                predictions.append(test[[WEEK, LEVEL, WOW, LAG]].assign(
+                predictions.append(test[[WEEK, LEVEL, WOW, LAG, S1_SCENE_COUNT, S1_RADAR_GAP]].assign(
                     model=model, fold=fold_id, **{PRED_LEVEL: level, PRED_WOW: wow}
                 ))
                 bar.update()
@@ -174,8 +178,9 @@ def _evaluate(matrix: pd.DataFrame, min_train_weeks: int, test_weeks: int):
     oof = pd.concat(predictions, ignore_index=True)
     scores = []
     for model, group in oof.groupby("model", sort=False):
-        metrics = commodity_metrics(group[LEVEL], group[PRED_LEVEL], group[WOW], group[PRED_WOW])
-        scores.append({"model": model, "oof_weeks": len(group), **metrics})
+        metrics = coverage_metrics(group[LEVEL], group[PRED_LEVEL], group[WOW], group[PRED_WOW],
+                                   group[S1_SCENE_COUNT].ge(1).fillna(False))
+        scores.append({"model": model, **metrics})
 
     importance = []
     for model, fold_gains in gains.items():
@@ -205,6 +210,8 @@ def train_models(root: Path, *, min_train_weeks: int = 104, test_weeks: int = 26
         "folds": folds,
         "eia_history": "Exact prior-Friday stock from the M2 snapshot. Historical EIA vintages are unavailable.",
         "directional_accuracy": "Fraction on nonflat actual weeks. Level models use prediction minus prior stock.",
+        "radar_active_definition": "At least one usable Sentinel-1 pass across both orbits in the trailing 14 days. The subset reuses the all-week held-out predictions.",
+        "radar_unknown_oof_weeks": int(oof.loc[oof.model.eq(FUSED), S1_SCENE_COUNT].isna().sum()),
         "scalar_baselines": {model: baseline for model, baseline in SCALAR_MODELS.items()
                              if baseline in folds[0]["features"]},
         "feature_importance": "Mean total split gain over all folds, with zero for a feature absent from a fold.",
@@ -244,10 +251,7 @@ def main(argv=None, *, root: Path = ROOT) -> int:
     except (OSError, KeyError, ValueError) as exc:
         print(f"M3 ablation failed: {exc}", file=sys.stderr)
         return 1
-    for score in receipt["metrics"]:
-        mae, r2 = score["mae_mmbbl"], score["r2"]
-        r2_text = "unavailable" if r2 is None else f"{r2:.3f}"
-        print(f"{score['model']:<26} MAE {mae:.3f} million bbl | R² {r2_text} | {score['oof_weeks']} Fridays")
+    print(ablation_table(receipt["metrics"]))
     for path in (*receipt["outputs"], RECEIPT):
         print(root / path)
     return 0

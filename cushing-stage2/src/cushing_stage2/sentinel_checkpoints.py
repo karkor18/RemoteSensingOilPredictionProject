@@ -156,7 +156,9 @@ def _valid_coverage_receipts(root: Path, catalogs: dict, registry_sha: str) -> b
     return True
 
 
-def run_extraction(root: Path, sensor: str, registry_path: Path, metric_fields: list, read_scene) -> tuple[dict, bool]:
+def run_extraction(root: Path, sensor: str, registry_path: Path, metric_fields: list, read_scene,
+                   *, variant: str | None = None, variant_settings: dict | None = None,
+                   bind_reader=None) -> tuple[dict, bool]:
     tanks, neighbors, grid = load_cushing(registry_path)
     source = catalog_path(root, sensor)
     collection_id = COLLECTIONS[sensor]
@@ -175,6 +177,9 @@ def run_extraction(root: Path, sensor: str, registry_path: Path, metric_fields: 
 
     registry_sha = _sha_file(registry_path)
     zones = tank_zones(tanks, neighbors, grid)
+    output_sensor = variant or sensor
+    if bind_reader is not None:
+        read_scene = bind_reader(tanks)
     schema = pa.schema([*CATALOG_SCHEMAS[sensor], ("tank_id", pa.string()), *metric_fields])
     years = defaultdict(list)
     for row in rows:
@@ -197,10 +202,11 @@ def run_extraction(root: Path, sensor: str, registry_path: Path, metric_fields: 
     paths = []
     by_year = {}
     failures = {}
+    signature_sensor = (output_sensor + json.dumps(variant_settings, sort_keys=True)) if variant else sensor
     with progress(f"{sensor.upper()} extraction years", total=len(years), unit="year") as bar:
         for year, scenes in sorted(years.items()):
-            checkpoint = root / "data/interim" / f"{sensor}_yearly" / f"{sensor}_obs_{year}.parquet"
-            signature = checkpoint_signature(scenes, registry_sha, sensor)
+            checkpoint = root / "data/interim" / f"{output_sensor}_yearly" / f"{output_sensor}_obs_{year}.parquet"
+            signature = checkpoint_signature(scenes, registry_sha, signature_sensor)
             summary = process_year(checkpoint, scenes, schema, signature, process_scene)
             failures.update(summary.pop("failed_items"))
             by_year[str(year)] = summary
@@ -208,7 +214,7 @@ def run_extraction(root: Path, sensor: str, registry_path: Path, metric_fields: 
             bar.set_postfix_str(f"{year}, {summary['succeeded']}/{summary['items']} successful", refresh=False)
             bar.update()
 
-    output = root / "data/processed" / f"{sensor}_tank_observations.parquet"
+    output = root / "data/processed" / f"{output_sensor}_tank_observations.parquet"
     receipt = {
         "sensor": sensor, "collection": collection_id, "catalog_sha256": catalog_sha,
         "registry_sha256": registry_sha, "generated_utc": datetime.now(timezone.utc).isoformat(),
@@ -217,6 +223,8 @@ def run_extraction(root: Path, sensor: str, registry_path: Path, metric_fields: 
         "rows": sum(year["rows"] for year in by_year.values()), "by_year": by_year,
         "failed_items": failures, "parquet": output.relative_to(root).as_posix(),
     }
+    if variant:
+        receipt.update(variant=variant, variant_settings=variant_settings)
     output.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=output.parent, prefix=".stage2-", suffix=".parquet", delete=False) as stream:
         temporary = Path(stream.name)
@@ -228,22 +236,27 @@ def run_extraction(root: Path, sensor: str, registry_path: Path, metric_fields: 
             if catalog_sha != current[collection_id]["catalog_sha256"] or catalog_sha != _sha_file(source):
                 raise ValueError("Catalog changed during extraction. Rerun to use the current catalog.")
             temporary.replace(output)
-            write_json(extraction_receipt_path(root, sensor), receipt)
-            covered = _valid_coverage_receipts(root, current, registry_sha)
+            write_json(extraction_receipt_path(root, output_sensor), receipt)
+            covered = variant is None and _valid_coverage_receipts(root, current, registry_sha)
     finally:
         temporary.unlink(missing_ok=True)
     return receipt, covered
 
 
-def extraction_main(argv, *, root: Path = ROOT, sensor: str, description: str, metric_fields, read_scene) -> int:
-    parser = argparse.ArgumentParser(description=description)
+def extraction_main(argv, *, root: Path = ROOT, sensor: str, description: str, metric_fields, read_scene,
+                    parser=None, configure=None) -> int:
+    if parser is None:
+        parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--registry-path", type=Path, default=DEFAULT_REGISTRY)
     args = parser.parse_args(argv)
+    options = configure(args) if configure is not None else {}
+    metric_fields = options.pop("metric_fields", metric_fields)
+    output_sensor = options.get("variant") or sensor
     completed = ()
     try:
-        with project_lock(root, name=f"{sensor}-extraction", blocking=False):
-            receipt, covered = run_extraction(root, sensor, args.registry_path, metric_fields, read_scene)
-        print(f"{sensor.upper()}: {receipt['succeeded']}/{receipt['catalog_items']} scenes, "
+        with project_lock(root, name=f"{output_sensor}-extraction", blocking=False):
+            receipt, covered = run_extraction(root, sensor, args.registry_path, metric_fields, read_scene, **options)
+        print(f"{output_sensor.upper()}: {receipt['succeeded']}/{receipt['catalog_items']} scenes, "
               f"{receipt['rows']} tank rows, {len(receipt['failed_items'])} failures logged.")
         if not receipt["succeeded"]:
             print("No scenes succeeded. Check the extraction receipt and retry.", file=sys.stderr)
@@ -256,5 +269,6 @@ def extraction_main(argv, *, root: Path = ROOT, sensor: str, description: str, m
         print(f"{sensor.upper()} extraction stopped: {safe_error(error)}", file=sys.stderr)
         return 1
     finally:
-        finish_run(root, "S2-M1", completed=completed)
+        if not options.get("variant"):
+            finish_run(root, "S2-M1", completed=completed)
     return 0

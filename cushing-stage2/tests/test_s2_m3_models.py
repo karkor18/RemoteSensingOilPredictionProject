@@ -34,6 +34,8 @@ def weekly_feature_matrix():
         "s1_ascending_vv_db_7d": -11 + seasonal + 0.3 * short,
         "s1_descending_vh_db_14d": -20 + 1.5 * seasonal,
         "s1_descending_capacity_frac_14d": 0.8 + 0.2 * short,
+        "s1_ascending_pass_count_14d": np.where(week % 7 == 0, 0, 2),
+        "s1_descending_pass_count_14d": np.where(week % 5 == 0, 1, 0),
     })
 
 
@@ -107,7 +109,7 @@ def test_ablation_cli_and_artifacts(tmp_path, capsys, weekly_feature_matrix, wit
     captured = capsys.readouterr()
     assert "S2-M3 Forecast Ablation [##] 2/2 tasks (100%)" in captured.out
     assert "Stage 2 Project [##########] 1/1 milestones (100%)" in captured.out
-    assert ("36/36" if with_patches else "24/24") in captured.err
+    assert ("40/40" if with_patches else "28/28") in captured.err
     scores = pd.read_csv(tmp_path / m3.SCORES)
     oof = pd.read_parquet(tmp_path / m3.PREDICTIONS)
     importance = pd.read_csv(tmp_path / m3.IMPORTANCE)
@@ -129,9 +131,17 @@ def test_ablation_cli_and_artifacts(tmp_path, capsys, weekly_feature_matrix, wit
     assert not oof.duplicated(["model", WEEK]).any()
     assert np.isfinite(oof[[m3.PRED_LEVEL, m3.PRED_WOW]].to_numpy()).all()
     expected = frame.assign(previous=frame[m3.LEVEL].shift(1)).iloc[start + 104:].set_index(WEEK)
+    expected_count = expected.s1_ascending_pass_count_14d + expected.s1_descending_pass_count_14d
+    assert set(scores.radar_active_oof_weeks) == {expected_count.gt(0).sum()}
+    assert receipt["radar_unknown_oof_weeks"] == 0
     for _, rows in oof.groupby("model"):
         pd.testing.assert_index_equal(pd.DatetimeIndex(rows[WEEK]), expected.index)
         np.testing.assert_array_equal(rows[m3.LAG], expected.previous)
+        np.testing.assert_array_equal(rows[m3.S1_SCENE_COUNT], expected_count)
+        np.testing.assert_array_equal(rows[m3.S1_RADAR_GAP], expected_count.eq(0))
+        active = rows.loc[rows[m3.S1_SCENE_COUNT].ge(1)]
+        score = scores.loc[scores.model.eq(rows.model.iloc[0])].iloc[0]
+        assert score.radar_active_mae_mmbbl == pytest.approx((active[m3.PRED_LEVEL] - active[m3.LEVEL]).abs().mean())
     persistence = oof.loc[oof.model.eq(m3.PERSISTENCE)]
     np.testing.assert_array_equal(persistence[m3.PRED_LEVEL], expected.previous)
     assert persistence[m3.PRED_LEVEL].ne(persistence[m3.LEVEL]).all()
@@ -144,6 +154,7 @@ def test_ablation_cli_and_artifacts(tmp_path, capsys, weekly_feature_matrix, wit
     assert importance.mean_gain.ge(0).all()
     for fold in receipt["folds"]:
         columns = fold["features"]
+        assert columns[m3.CALENDAR] == ["calendar_year_sin", "calendar_year_cos"]
         assert all(name.startswith(("s2_", "calendar_")) for name in columns[m3.S2])
         assert ("s2_sim_fill_frac_7d" in columns[m3.S2]) == with_patches
         assert all("s2_sim_" not in name for model in scalar.values() for name in columns[model])
